@@ -31,6 +31,8 @@ import { GuideModal } from '../components/GuideModal';
 import type { Signal3DStageProps } from '../components/Signal3DStage';
 import { PageHeader, StatusMessage } from '../components/ui';
 import { useLab } from '../store/LabContext';
+import { PLOT_THEME, setupCanvas, withAlpha } from '../components/plot/plotTheme';
+import { defaultSpectrogramMap, getLUT } from '../utils/colormaps';
 
 // Babylon.js is heavy: load the 3D stage on demand and only mount it once its
 // container scrolls near the viewport.
@@ -170,37 +172,13 @@ function formatFreqLabel(fVal: number): string {
   return `${Math.round(fVal)} Hz`;
 }
 
-// Viridis / Inferno-inspired scientific colormap for dB values in [-95, 0]
-function dbToRgb(db: number): [number, number, number] {
-  const norm = Math.max(0, Math.min(1, (db + 95) / 95));
-  if (norm < 0.2) {
-    const t = norm / 0.2;
-    return [Math.round(5 + t * 15), Math.round(9 + t * 22), Math.round(18 + t * 65)];
-  }
-  if (norm < 0.45) {
-    const t = (norm - 0.2) / 0.25;
-    return [Math.round(20 + t * 10), Math.round(31 + t * 110), Math.round(83 + t * 115)];
-  }
-  if (norm < 0.7) {
-    const t = (norm - 0.45) / 0.25;
-    return [Math.round(30 + t * 150), Math.round(141 + t * 80), Math.round(198 - t * 90)];
-  }
-  if (norm < 0.9) {
-    const t = (norm - 0.7) / 0.2;
-    return [Math.round(180 + t * 70), Math.round(221 - t * 40), Math.round(108 - t * 75)];
-  }
-  const t = (norm - 0.9) / 0.1;
-  return [255, Math.round(181 + t * 74), Math.round(33 + t * 200)];
-}
+// Spectrogram dynamic range (dB below full scale mapped onto the colormap)
+const DB_RANGE = 80;
 
-// Precomputed 256-level RGB Lookup Table for ultra-fast ImageData spectrogram rendering
-const COLOR_LUT = new Uint8Array(256 * 3);
-for (let i = 0; i < 256; i++) {
-  const db = -95 + (i / 255) * 95;
-  const [r, g, b] = dbToRgb(db);
-  COLOR_LUT[i * 3] = r;
-  COLOR_LUT[i * 3 + 1] = g;
-  COLOR_LUT[i * 3 + 2] = b;
+function contentWidth(el: HTMLElement | null): number {
+  if (!el) return 0;
+  const cs = getComputedStyle(el);
+  return Math.floor(el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
 }
 
 export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
@@ -894,148 +872,281 @@ export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedde
       // 1. Render Waveform Canvas
       const waveCanvas = waveformCanvasRef.current;
       if (waveCanvas) {
-        const w = waveCanvas.parentElement?.clientWidth || 560;
+        const w = contentWidth(waveCanvas.parentElement) || 560;
         const h = vizTab === 'waveform' ? 270 : 175;
-        if (waveCanvas.width !== w || waveCanvas.height !== h) {
-          waveCanvas.width = w;
-          waveCanvas.height = h;
-        }
-        const ctx = waveCanvas.getContext('2d');
+        const ctx = setupCanvas(waveCanvas, w, h);
         if (ctx) {
-          ctx.fillStyle = '#050912';
+          ctx.fillStyle = PLOT_THEME.bg;
           ctx.fillRect(0, 0, w, h);
 
-          const padL = 46;
+          const padL = 50;
           const padR = 16;
           const padT = 14;
-          const padB = 24;
+          const padB = 34;
           const pw = w - padL - padR;
           const ph = h - padT - padB;
           const cy = padT + ph / 2;
-
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.13)';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(padL, cy);
-          ctx.lineTo(padL + pw, cy);
-          ctx.moveTo(padL, padT);
-          ctx.lineTo(padL, padT + ph);
-          ctx.stroke();
-
+          const amp = ph * 0.46;
           const slice = liveWaveSliceRef.current;
-          ctx.strokeStyle = '#22d3ee';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          for (let i = 0; i < slice.length; i++) {
-            const x = padL + (i / (slice.length - 1)) * pw;
-            const y = cy - Math.max(-1.1, Math.min(1.1, slice[i])) * (ph * 0.44);
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
+          const n = slice.length;
+
+          // Grid: major at 0, +-0.5, +-1 ; minor at +-0.25, +-0.75
+          ctx.lineWidth = 1;
+          ctx.font = PLOT_THEME.tick;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          for (const v of [-1, -0.75, -0.5, -0.25, 0.25, 0.5, 0.75, 1]) {
+            const y = Math.round(cy - v * amp) + 0.5;
+            ctx.strokeStyle = v % 0.5 === 0 ? PLOT_THEME.gridMajor : PLOT_THEME.gridMinor;
+            ctx.beginPath();
+            ctx.moveTo(padL, y);
+            ctx.lineTo(padL + pw, y);
+            ctx.stroke();
+            if (v % 0.5 === 0) {
+              ctx.fillStyle = PLOT_THEME.tickText;
+              ctx.fillText(v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1), padL - 7, y);
+            }
           }
+          // Time ticks across the 512-sample window
+          const winSec = (n * 2) / Math.max(8000, sampleRate);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          for (let k = 0; k <= 4; k++) {
+            const x = Math.round(padL + (k / 4) * pw) + 0.5;
+            ctx.strokeStyle = PLOT_THEME.gridMinor;
+            ctx.beginPath();
+            ctx.moveTo(x, padT);
+            ctx.lineTo(x, padT + ph);
+            ctx.stroke();
+            ctx.fillStyle = PLOT_THEME.tickText;
+            ctx.fillText(((k / 4) * winSec * 1000).toFixed(1), x, padT + ph + 6);
+          }
+          // Zero line
+          ctx.strokeStyle = PLOT_THEME.zeroLine;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(padL, Math.round(cy) + 0.5);
+          ctx.lineTo(padL + pw, Math.round(cy) + 0.5);
           ctx.stroke();
 
-          ctx.fillStyle = '#94a3b8';
-          ctx.font = '10px "IBM Plex Mono", monospace';
-          ctx.textAlign = 'right';
-          ctx.fillText('+1.0', padL - 6, padT + 8);
-          ctx.fillText('0.0', padL - 6, cy + 3);
-          ctx.fillText('-1.0', padL - 6, padT + ph);
+          if (n > 1) {
+            // RMS shading
+            let ss = 0;
+            for (let i = 0; i < n; i++) ss += slice[i] * slice[i];
+            const rms = Math.sqrt(ss / n);
+            ctx.fillStyle = PLOT_THEME.rms;
+            ctx.fillRect(padL, cy - rms * amp, pw, rms * amp * 2);
+            ctx.strokeStyle = withAlpha('#22d3ee', 0.35);
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(padL, cy - rms * amp);
+            ctx.lineTo(padL + pw, cy - rms * amp);
+            ctx.moveTo(padL, cy + rms * amp);
+            ctx.lineTo(padL + pw, cy + rms * amp);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(padL, padT, pw, ph);
+            ctx.clip();
+            // Trace path (min/max per pixel column when denser than the plot width)
+            const dense = n > pw * 2;
+            const tracePath = () => {
+              ctx.beginPath();
+              if (dense) {
+                const per = n / pw;
+                for (let x = 0; x < pw; x++) {
+                  let mn = Infinity;
+                  let mx = -Infinity;
+                  const i0 = Math.floor(x * per);
+                  const i1 = Math.min(n - 1, Math.floor((x + 1) * per));
+                  for (let i = i0; i <= i1; i++) {
+                    const v = slice[i];
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                  }
+                  ctx.moveTo(padL + x + 0.5, cy - mx * amp);
+                  ctx.lineTo(padL + x + 0.5, cy - mn * amp - 0.5);
+                }
+              } else {
+                for (let i = 0; i < n; i++) {
+                  const x = padL + (i / (n - 1)) * pw;
+                  const y = cy - Math.max(-1.1, Math.min(1.1, slice[i])) * amp;
+                  if (i === 0) ctx.moveTo(x, y);
+                  else ctx.lineTo(x, y);
+                }
+              }
+            };
+            if (!dense) {
+              tracePath();
+              ctx.lineTo(padL + pw, cy);
+              ctx.lineTo(padL, cy);
+              ctx.closePath();
+              const g = ctx.createLinearGradient(0, padT, 0, padT + ph);
+              g.addColorStop(0, withAlpha('#22d3ee', 0.22));
+              g.addColorStop(0.5, withAlpha('#22d3ee', 0));
+              g.addColorStop(1, withAlpha('#22d3ee', 0.22));
+              ctx.fillStyle = g;
+              ctx.fill();
+            }
+            tracePath();
+            ctx.strokeStyle = PLOT_THEME.primary;
+            ctx.lineWidth = 1.75;
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            ctx.stroke();
+            ctx.restore();
+
+            // RMS label
+            ctx.font = PLOT_THEME.tickSmall;
+            ctx.fillStyle = withAlpha('#67e8f9', 0.85);
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'top';
+            ctx.fillText(`RMS ${rms.toFixed(3)}`, padL + pw - 4, padT + 4);
+          }
+
+          ctx.fillStyle = PLOT_THEME.titleText;
+          ctx.font = PLOT_THEME.title;
           ctx.textAlign = 'left';
-          ctx.fillText(`t = ${playheadSec.toFixed(2)} s`, padL + 6, h - 7);
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillText(`t = ${playheadSec.toFixed(2)} s`, padL, h - 6);
           ctx.textAlign = 'right';
-          ctx.fillText('Time Domain', w - padR, h - 7);
+          ctx.fillText('Time (ms) · Amplitude', padL + pw, h - 6);
         }
       }
 
       // 2. Render Logarithmic Frequency Spectrum Canvas
       const specCanvas = spectrumCanvasRef.current;
       if (specCanvas) {
-        const w = specCanvas.parentElement?.clientWidth || 560;
+        const w = contentWidth(specCanvas.parentElement) || 560;
         const h = vizTab === 'spectrum' ? 270 : 175;
-        if (specCanvas.width !== w || specCanvas.height !== h) {
-          specCanvas.width = w;
-          specCanvas.height = h;
-        }
-        const ctx = specCanvas.getContext('2d');
+        const ctx = setupCanvas(specCanvas, w, h);
         if (ctx) {
-          ctx.fillStyle = '#050912';
+          ctx.fillStyle = PLOT_THEME.bg;
           ctx.fillRect(0, 0, w, h);
 
-          const padL = 46;
+          const padL = 50;
           const padR = 16;
           const padT = 14;
-          const padB = 24;
+          const padB = 34;
           const pw = w - padL - padR;
           const ph = h - padT - padB;
+          const rowDb = liveSpecRowRef.current;
+          const nr = rowDb.length;
 
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.13)';
           ctx.lineWidth = 1;
-          for (let g = 0; g <= 3; g++) {
-            const y = padT + (g / 3) * ph;
+          ctx.font = PLOT_THEME.tick;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          for (let d = 0; d <= DB_RANGE; d += 10) {
+            const y = Math.round(padT + (d / DB_RANGE) * ph) + 0.5;
+            ctx.strokeStyle = d % 20 === 0 ? PLOT_THEME.gridMajor : PLOT_THEME.gridMinor;
             ctx.beginPath();
             ctx.moveTo(padL, y);
             ctx.lineTo(padL + pw, y);
             ctx.stroke();
+            if (d % 20 === 0) {
+              ctx.fillStyle = PLOT_THEME.tickText;
+              ctx.fillText(`${d === 0 ? 0 : -d}`, padL - 7, y);
+            }
           }
-
-          const rowDb = liveSpecRowRef.current;
-          ctx.strokeStyle = '#38bdf8';
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(padL, padT + ph);
-          for (let r = 0; r < rowDb.length; r++) {
-            const x = padL + (r / (rowDb.length - 1)) * pw;
-            const norm = Math.max(0, Math.min(1, (rowDb[r] + 95) / 95));
-            const y = padT + (1 - norm) * ph;
-            ctx.lineTo(x, y);
-          }
-          ctx.lineTo(padL + pw, padT + ph);
-          ctx.closePath();
-          ctx.fill();
-
-          ctx.beginPath();
-          for (let r = 0; r < rowDb.length; r++) {
-            const x = padL + (r / (rowDb.length - 1)) * pw;
-            const norm = Math.max(0, Math.min(1, (rowDb[r] + 95) / 95));
-            const y = padT + (1 - norm) * ph;
-            if (r === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-          ctx.stroke();
-
-          ctx.fillStyle = '#94a3b8';
-          ctx.font = '10px "IBM Plex Mono", monospace';
-          ctx.textAlign = 'right';
-          ctx.fillText('0 dB', padL - 6, padT + 8);
-          ctx.fillText('-45 dB', padL - 6, padT + ph / 2);
-          ctx.fillText('-95 dB', padL - 6, padT + ph);
-
-          // Logarithmic X-axis ticks (20 Hz, 100 Hz, 1 kHz, 10 kHz, 20 kHz)
-          const logTicks = [20, 100, 1000, 10000, maxFreqDisplay].filter(
-            (v, idx, arr) => v <= maxFreqDisplay && arr.indexOf(v) === idx
+          // Log-frequency grid
+          const fTicks = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].filter(
+            (v) => v <= maxFreqDisplay
           );
           ctx.textAlign = 'center';
-          for (const tk of logTicks) {
-            const nx = freqToNormYLog(tk, maxFreqDisplay);
-            const tx = padL + nx * pw;
-            ctx.fillText(formatFreqLabel(tk), tx, h - 7);
+          ctx.textBaseline = 'top';
+          for (const tk of fTicks) {
+            const x = Math.round(padL + freqToNormYLog(tk, maxFreqDisplay) * pw) + 0.5;
+            const major = tk === 100 || tk === 1000 || tk === 10000;
+            ctx.strokeStyle = major ? PLOT_THEME.gridMajor : PLOT_THEME.gridMinor;
+            ctx.beginPath();
+            ctx.moveTo(x, padT);
+            ctx.lineTo(x, padT + ph);
+            ctx.stroke();
+            if (major || tk === 20 || tk === maxFreqDisplay || w > 480) {
+              ctx.fillStyle = PLOT_THEME.tickText;
+              ctx.fillText(formatFreqLabel(tk), x, padT + ph + 6);
+            }
           }
+
+          if (nr > 1) {
+            const xAt = (r: number) => padL + (r / (nr - 1)) * pw;
+            const yAt = (db: number) => padT + (1 - Math.max(0, Math.min(1, (db + DB_RANGE) / DB_RANGE))) * ph;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(padL, padT, pw, ph);
+            ctx.clip();
+            ctx.beginPath();
+            ctx.moveTo(padL, padT + ph);
+            for (let r = 0; r < nr; r++) ctx.lineTo(xAt(r), yAt(rowDb[r]));
+            ctx.lineTo(padL + pw, padT + ph);
+            ctx.closePath();
+            const g = ctx.createLinearGradient(0, padT, 0, padT + ph);
+            g.addColorStop(0, withAlpha('#38bdf8', 0.42));
+            g.addColorStop(1, withAlpha('#38bdf8', 0.02));
+            ctx.fillStyle = g;
+            ctx.fill();
+            ctx.beginPath();
+            for (let r = 0; r < nr; r++) {
+              if (r === 0) ctx.moveTo(xAt(r), yAt(rowDb[r]));
+              else ctx.lineTo(xAt(r), yAt(rowDb[r]));
+            }
+            ctx.strokeStyle = PLOT_THEME.secondary;
+            ctx.lineWidth = 1.75;
+            ctx.lineJoin = 'round';
+            ctx.stroke();
+            ctx.restore();
+
+            // Peak markers: up to 3 local maxima above -(DB_RANGE - 20) dB, spaced >= 6% apart
+            const cand: number[] = [];
+            for (let r = 2; r < nr - 2; r++) {
+              const v = rowDb[r];
+              if (v > -(DB_RANGE - 20) && v >= rowDb[r - 1] && v > rowDb[r + 1] && v >= rowDb[r - 2] && v > rowDb[r + 2]) cand.push(r);
+            }
+            cand.sort((a, b) => rowDb[b] - rowDb[a]);
+            const picked: number[] = [];
+            for (const r of cand) {
+              if (picked.length >= 3) break;
+              if (picked.every((q) => Math.abs(q - r) > nr * 0.11)) picked.push(r);
+            }
+            ctx.font = PLOT_THEME.tickSmall;
+            for (const r of picked) {
+              const x = xAt(r);
+              const y = yAt(rowDb[r]);
+              ctx.fillStyle = '#f59e0b';
+              ctx.strokeStyle = PLOT_THEME.bg;
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              const f = normYToFreqLog(r / (nr - 1), maxFreqDisplay);
+              const label = formatFreqLabel(f);
+              ctx.textAlign = x > padL + pw - 52 ? 'right' : 'left';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText(label, x + (ctx.textAlign === 'right' ? -6 : 6), Math.max(padT + 10, y - 3));
+            }
+          }
+
+          ctx.fillStyle = PLOT_THEME.titleText;
+          ctx.font = PLOT_THEME.title;
+          ctx.textBaseline = 'alphabetic';
+          ctx.textAlign = 'right';
+          ctx.fillText('Frequency (log) · Magnitude (dB)', padL + pw, h - 6);
         }
       }
 
       // 3. Render Interactive Logarithmic Spectrogram Canvas
       const sgCanvas = spectrogramCanvasRef.current;
       if (sgCanvas) {
-        const w = sgCanvas.parentElement?.clientWidth || 900;
+        const w = contentWidth(sgCanvas.parentElement) || 900;
         const h = vizTab === 'spectrogram' ? 390 : 320;
-        if (sgCanvas.width !== w || sgCanvas.height !== h) {
-          sgCanvas.width = w;
-          sgCanvas.height = h;
-        }
-        const ctx = sgCanvas.getContext('2d');
+        const ctx = setupCanvas(sgCanvas, w, h);
         if (ctx) {
-          ctx.fillStyle = '#050912';
+          ctx.fillStyle = PLOT_THEME.bg;
           ctx.fillRect(0, 0, w, h);
 
           const padL = 62;
@@ -1048,8 +1159,9 @@ export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedde
           const matrix = specMatrixRef.current;
           const nCols = matrix.length;
           const nRows = matrix[0]?.length || SPEC_ROWS;
+          const lut = getLUT(defaultSpectrogramMap(darkMode));
 
-          // Ultra-fast ImageData blit via offscreen canvas
+          // ImageData -> offscreen canvas -> smooth drawImage
           if (!offscreenSpecCanvasRef.current) {
             const oc = document.createElement('canvas');
             oc.width = nCols;
@@ -1066,37 +1178,47 @@ export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedde
               const col = matrix[c];
               for (let r = 0; r < nRows; r++) {
                 const lutIdx =
-                  Math.max(0, Math.min(255, Math.round(((col[r] + 95) / 95) * 255))) * 3;
+                  Math.max(0, Math.min(255, Math.round(((col[r] + DB_RANGE) / DB_RANGE) * 255))) * 3;
                 const py = nRows - 1 - r;
                 const pIdx = (py * nCols + c) * 4;
-                pixels[pIdx] = COLOR_LUT[lutIdx];
-                pixels[pIdx + 1] = COLOR_LUT[lutIdx + 1];
-                pixels[pIdx + 2] = COLOR_LUT[lutIdx + 2];
+                pixels[pIdx] = lut[lutIdx];
+                pixels[pIdx + 1] = lut[lutIdx + 1];
+                pixels[pIdx + 2] = lut[lutIdx + 2];
                 pixels[pIdx + 3] = 255;
               }
             }
             offCanvas.getContext('2d')?.putImageData(imgData, 0, 0);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(offCanvas, padL, padT, pw, ph);
           }
+          ctx.strokeStyle = PLOT_THEME.axisLine;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(padL - 0.5, padT - 0.5, pw + 1, ph + 1);
 
-          // Logarithmic Frequency Y-Axis Grid Lines & Labels (20 Hz, 50 Hz, 100 Hz, 250 Hz, 500 Hz, 1 kHz, 2.5 kHz, 5 kHz, 10 kHz, 20 kHz)
+          // Logarithmic frequency grid + labels
           const logFreqTicks = [20, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000].filter(
             (f) => f <= maxFreqDisplay
           );
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
           ctx.lineWidth = 1;
-          ctx.fillStyle = '#cbd5e1';
-          ctx.font = '10px "IBM Plex Mono", monospace';
+          ctx.font = PLOT_THEME.tick;
           for (const fVal of logFreqTicks) {
             const normY = freqToNormYLog(fVal, maxFreqDisplay);
-            const py = padT + (1 - normY) * ph;
+            const py = Math.round(padT + (1 - normY) * ph) + 0.5;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
             ctx.beginPath();
             ctx.moveTo(padL, py);
             ctx.lineTo(padL + pw, py);
             ctx.stroke();
+            ctx.strokeStyle = PLOT_THEME.axisLine;
+            ctx.beginPath();
+            ctx.moveTo(padL - 4, py);
+            ctx.lineTo(padL, py);
+            ctx.stroke();
+            ctx.fillStyle = '#cbd5e1';
             ctx.textAlign = 'right';
             ctx.textBaseline = 'middle';
-            ctx.fillText(formatFreqLabel(fVal), padL - 6, py);
+            ctx.fillText(formatFreqLabel(fVal), padL - 7, py);
           }
 
           // Time X-axis ticks
@@ -1105,38 +1227,73 @@ export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedde
           const tSpan = Math.max(0.1, tMax - tMin);
           for (let tick = 0; tick <= 5; tick++) {
             const ratio = tick / 5;
-            const px = padL + ratio * pw;
+            const px = Math.round(padL + ratio * pw) + 0.5;
             const tVal = scrollingWaterfall ? tMin + ratio * tSpan : ratio * dur;
-            ctx.textAlign = 'center';
+            ctx.strokeStyle = PLOT_THEME.axisLine;
+            ctx.beginPath();
+            ctx.moveTo(px, padT + ph);
+            ctx.lineTo(px, padT + ph + 4);
+            ctx.stroke();
+            ctx.fillStyle = '#cbd5e1';
+            ctx.textAlign = tick === 0 ? 'left' : tick === 5 ? 'right' : 'center';
             ctx.textBaseline = 'top';
-            ctx.fillText(`${tVal.toFixed(1)}s`, px, padT + ph + 7);
+            ctx.fillText(`${tVal.toFixed(1)}`, px, padT + ph + 7);
           }
+          ctx.fillStyle = PLOT_THEME.titleText;
+          ctx.font = PLOT_THEME.title;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillText('Time (s)', padL + pw / 2, h - 2);
+          ctx.font = PLOT_THEME.tick;
 
           // Synchronized Playhead Cursor Line
           const playheadX = scrollingWaterfall
             ? padL + pw - 2
             : padL + Math.max(0, Math.min(1, playheadSec / dur)) * pw;
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 2;
+          ctx.strokeStyle = PLOT_THEME.playhead;
+          ctx.lineWidth = 1.5;
+          ctx.shadowColor = PLOT_THEME.playhead;
+          ctx.shadowBlur = 6;
           ctx.beginPath();
           ctx.moveTo(playheadX, padT);
           ctx.lineTo(playheadX, padT + ph);
           ctx.stroke();
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = PLOT_THEME.playhead;
+          ctx.beginPath();
+          ctx.moveTo(playheadX - 4, padT - 1);
+          ctx.lineTo(playheadX + 4, padT - 1);
+          ctx.lineTo(playheadX, padT + 5);
+          ctx.closePath();
+          ctx.fill();
 
-          // Right-hand dB Colorbar Legend
+          // Right-hand dB colorbar with ticks
           const barX = padL + pw + 12;
           const barW = 10;
-          for (let i = 0; i < ph; i++) {
-            const db = -95 + (1 - i / ph) * 95;
-            const [r, g, b] = dbToRgb(db);
-            ctx.fillStyle = `rgb(${r},${g},${b})`;
-            ctx.fillRect(barX, padT + i, barW, 1.5);
+          const cbg = ctx.createLinearGradient(0, padT + ph, 0, padT);
+          for (let k = 0; k <= 10; k++) {
+            const li = Math.round((k / 10) * 255) * 3;
+            cbg.addColorStop(k / 10, `rgb(${lut[li]},${lut[li + 1]},${lut[li + 2]})`);
           }
-          ctx.fillStyle = '#94a3b8';
-          ctx.font = '9px "IBM Plex Mono", monospace';
+          ctx.fillStyle = cbg;
+          ctx.fillRect(barX, padT, barW, ph);
+          ctx.strokeStyle = PLOT_THEME.axisLine;
+          ctx.strokeRect(barX - 0.5, padT - 0.5, barW + 1, ph + 1);
+          ctx.fillStyle = PLOT_THEME.tickText;
+          ctx.font = PLOT_THEME.tickSmall;
           ctx.textAlign = 'left';
-          ctx.fillText('0dB', barX + 13, padT + 5);
-          ctx.fillText('-95', barX + 13, padT + ph - 2);
+          ctx.textBaseline = 'middle';
+          for (let d = 0; d <= DB_RANGE; d += 20) {
+            const y = padT + (d / DB_RANGE) * ph;
+            ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+            ctx.beginPath();
+            ctx.moveTo(barX + barW, y);
+            ctx.lineTo(barX + barW + 3, y);
+            ctx.stroke();
+            ctx.fillText(`${d === 0 ? 0 : -d}`, barX + barW + 6, Math.min(padT + ph - 4, Math.max(padT + 4, y)));
+          }
+          ctx.textAlign = 'center';
+          ctx.fillText('dB', barX + barW / 2, padT + ph + 12);
 
           // Draw Pinned Multi-Click Signals on Logarithmic Y-Axis
           if (pinnedPoints.length > 0) {
@@ -1228,6 +1385,8 @@ export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedde
     },
     [
       activeSeqPinId,
+      darkMode,
+      sampleRate,
       dragBox,
       maxFreqDisplay,
       pinnedPoints,
@@ -1919,8 +2078,8 @@ export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedde
     const padR = 54;
     const padT = 16;
     const padB = 30;
-    const pw = Math.max(80, canvas.width - padL - padR);
-    const ph = Math.max(80, canvas.height - padT - padB);
+    const pw = Math.max(80, canvas.clientWidth - padL - padR);
+    const ph = Math.max(80, canvas.clientHeight - padT - padB);
 
     const normX = Math.max(0, Math.min(1, (px - padL) / pw));
     const normY = Math.max(0, Math.min(1, 1 - (py - padT) / ph));
@@ -2182,8 +2341,8 @@ export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedde
       const padR = 54;
       const padT = 16;
       const padB = 30;
-      const pw = Math.max(80, canvas.width - padL - padR);
-      const ph = Math.max(80, canvas.height - padT - padB);
+      const pw = Math.max(80, canvas.clientWidth - padL - padR);
+      const ph = Math.max(80, canvas.clientHeight - padT - padB);
 
       const xMin = Math.max(padL, Math.min(dragBox.x1, dragBox.x2));
       const xMax = Math.min(padL + pw, Math.max(dragBox.x1, dragBox.x2));
@@ -2461,8 +2620,8 @@ export const AudioSpectrogramPage: React.FC<{ embedded?: boolean }> = ({ embedde
       const padR = 54;
       const padT = 16;
       const padB = 30;
-      const pw = Math.max(80, canvas.width - padL - padR);
-      const ph = Math.max(80, canvas.height - padT - padB);
+      const pw = Math.max(80, canvas.clientWidth - padL - padR);
+      const ph = Math.max(80, canvas.clientHeight - padT - padB);
       const c = getSpectrogramCoordsFromClient(
         canvas,
         rect.left + padL + nx * pw,

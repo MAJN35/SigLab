@@ -47,6 +47,7 @@ import {
   createGroundGrid,
   createSurfaceMaterial,
   createTextLabel,
+  getColormapHex,
   getColormapStops,
   getStageTheme,
   hexToColor3,
@@ -93,6 +94,8 @@ export interface HoveredBarInfo {
   db: number;
 }
 
+/** Spectrogram / bar colour range: [-DB_FLOOR, 0] dB maps to the colormap. */
+const DB_FLOOR = 80;
 const MIN_LOG_FREQ = 10;
 const MAX_LOG_FREQ = 20000;
 
@@ -319,7 +322,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
       setWebglFailed(true);
       return;
     }
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     engine.setHardwareScalingLevel(1 / dpr);
 
     const theme = getStageTheme(isDark);
@@ -429,7 +432,12 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
 
     const labels: StageLabel[] = [];
     const addLabel = (...args: Parameters<typeof createTextLabel>) => {
-      const l = createTextLabel(...args);
+      const o = args[5];
+      const l = createTextLabel(args[0], args[1], args[2], args[3], args[4], {
+        halo: theme.background,
+        ...o,
+        weight: o.weight === 500 ? 600 : o.weight,
+      });
       labels.push(l);
       return l;
     };
@@ -464,7 +472,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
       curtainBotPath.push(new Vector3(x, CURTAIN_Y, 0));
     }
 
-    const TRACE_R = 0.042;
+    const TRACE_R = 0.062;
     let signalTube = CreateTube(
       'signalTube',
       { path: wavePath, radius: TRACE_R, tessellation: 14, cap: Mesh.CAP_ALL, updatable: true },
@@ -474,6 +482,20 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
     signalTube.isPickable = false;
     const signalTubeMat = makeMat('signalTubeMat', theme.trace, theme.glow, 0.5);
     signalTube.material = signalTubeMat;
+    // soft additive-looking halo around the trace (glow ribbon)
+    let signalGlow = CreateTube(
+      'signalGlow',
+      { path: wavePath, radius: TRACE_R * 2.6, tessellation: 12, cap: Mesh.NO_CAP, updatable: true },
+      scene
+    );
+    signalGlow.parent = signalRoot;
+    signalGlow.isPickable = false;
+    const glowMat = new StandardMaterial('signalGlowMat', scene);
+    glowMat.disableLighting = true;
+    glowMat.emissiveColor = hexToColor3(theme.trace);
+    glowMat.alpha = isDark ? 0.16 : 0.12;
+    glowMat.disableDepthWrite = true;
+    signalGlow.material = glowMat;
 
     // Translucent amplitude curtain fading towards the floor (vertex alpha)
     let signalCurtain = CreateRibbon(
@@ -573,10 +595,10 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
         hPath.push(new Vector3(START_X + (i / (NUM_WAVE_PTS - 1)) * SPAN_X, 0, zOff));
       }
       harmPaths.push(hPath);
-      const hTube = CreateTube(`harmTube_${h}`, { path: hPath, radius: 0.028, tessellation: 10, updatable: true }, scene);
+      const hTube = CreateTube(`harmTube_${h}`, { path: hPath, radius: 0.04, tessellation: 12, updatable: true }, scene);
       hTube.parent = harmonicsRoot;
       hTube.isPickable = false;
-      hTube.material = makeMat(`harmMat_${h}`, theme.harmonics[h], isDark ? 0.85 : 0.15, 0.45);
+      hTube.material = makeMat(`harmMat_${h}`, theme.harmonics[h], isDark ? 0.55 : 0.2, 0.45);
       harmTubes.push(hTube);
       const lbl = addLabel(scene, `harmLbl_${h}`, harmLabels[h], harmonicsRoot, new Vector3(START_X + SPAN_X + 0.2, 0, zOff), {
         color: theme.labelText,
@@ -599,7 +621,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
     barMesh.parent = fftRoot;
     const barMat = new StandardMaterial('fftBarMat', scene);
     barMat.diffuseColor = new Color3(1, 1, 1);
-    barMat.emissiveColor = new Color3(isDark ? 0.32 : 0.12, isDark ? 0.32 : 0.12, isDark ? 0.32 : 0.12);
+    barMat.emissiveColor = new Color3(isDark ? 0.05 : 0.0, isDark ? 0.05 : 0.0, isDark ? 0.05 : 0.0);
     barMat.specularColor = new Color3(0.25, 0.25, 0.25);
     barMat.specularPower = 64;
     barMesh.material = barMat;
@@ -669,9 +691,9 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
         }
       }
       ticks.forEach((tk, idx) => {
-        const l = addLabel(scene, `fftTick_${idx}`, tk.text, fftLabelsGroup, new Vector3(tk.x, FLOOR_Y + 0.02, -0.5), {
+        const l = addLabel(scene, `fftTick_${idx}`, tk.text, fftLabelsGroup, new Vector3(tk.x, FLOOR_Y - 0.12, -0.68), {
           color: theme.labelMuted,
-          height: 0.32,
+          height: 0.3,
           mono: true,
           weight: 500,
         });
@@ -709,7 +731,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
     surfMat.setColor3('gridColor', isDark ? new Color3(0.85, 0.95, 1) : new Color3(0.06, 0.1, 0.2));
     surfMat.setVector2('gridCells', new Vector2(SEG_X / 4, SEG_Z / 4));
     // gridAmount, contourAmount, glowAmount, specAmount
-    const surfLook = new Vector4(0.08, isDark ? 0.22 : 0.18, isDark ? 0.22 : 0, isDark ? 0.14 : 0.1);
+    const surfLook = new Vector4(0.08, isDark ? 0.3 : 0.28, isDark ? 0.12 : 0, isDark ? 0.14 : 0.1);
     waterfallRibbon.material = surfMat;
     let lastFinish: Finish3DMode | null = null;
     let stops = getColormapStops(isDark, 'studio-chrome');
@@ -741,25 +763,33 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
     wfFrame.alpha = 0.7;
     wfFrame.isPickable = false;
 
-    addLabel(scene, 'lblWfTime', T('time →', 'زمان ←'), waterfallRoot, new Vector3(0, -0.02, -hd - 0.38), {
+    addLabel(scene, 'lblWfTime', T('time (s) →', 'زمان (s) ←'), waterfallRoot, new Vector3(0, -0.02, -hd - 0.38), {
       color: theme.labelMuted,
-      height: 0.32,
+      height: 0.4,
       mono: true,
       weight: 500,
     });
-    addLabel(scene, 'lblWfFreq', T('frequency (log) →', 'فرکانس (لگاریتمی)'), waterfallRoot, new Vector3(-hw - 0.25, -0.02, 0), {
+    addLabel(scene, 'lblWfFreq', T('frequency (Hz, log) →', 'فرکانس (Hz، لگاریتمی)'), waterfallRoot, new Vector3(-hw - 0.25, -0.02, 0), {
       color: theme.labelMuted,
-      height: 0.32,
+      height: 0.4,
       mono: true,
       weight: 500,
       align: 'right',
     });
-    addLabel(scene, 'lblWf', T('spectrogram · |STFT|', 'طیف‌نگار · |STFT|'), waterfallRoot, new Vector3(hw + 0.25, 0.4, hd), {
+    addLabel(scene, 'lblWf', T('spectrogram · |STFT|', 'طیف‌نگار · |STFT|'), waterfallRoot, new Vector3(-hw, WF_MAX_ELEV + 1.05, -hd), {
       color: theme.labelText,
-      height: 0.4,
+      height: 0.36,
       align: 'left',
     });
 
+    [0, -40, -80].forEach((db) => {
+      addLabel(scene, `lblWfDb${-db}`, `${db} dB`, waterfallRoot, new Vector3(-hw - 0.2, ((db + DB_FLOOR) / DB_FLOOR) ** 0.92 * WF_MAX_ELEV, hd), {
+        color: theme.labelMuted,
+        height: 0.26,
+        mono: true,
+        align: 'right',
+      });
+    });
     const crestPath: Vector3[] = [];
     for (let iz = 0; iz <= SEG_Z; iz++) {
       crestPath.push(new Vector3(WF_WIDTH * 0.5, 0.04, (iz / SEG_Z - 0.5) * WF_DEPTH));
@@ -972,7 +1002,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
       }
 
       if (st.finishMode !== lastFinish) applyFinish(st.finishMode);
-      surfLook.x = st.wireframe ? (isDark ? 0.55 : 0.6) : isDark ? 0.07 : 0.1;
+      surfLook.x = st.wireframe ? (isDark ? 0.55 : 0.6) : 0.0;
       surfMat.setVector4('look', surfLook);
       surfMat.setVector3('camPos', camera.globalPosition);
 
@@ -1057,6 +1087,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
         }
 
         signalTube = CreateTube('signalTube', { path: wavePath, radius: TRACE_R, instance: signalTube });
+        signalGlow = CreateTube('signalGlow', { path: wavePath, radius: TRACE_R * 2.6, instance: signalGlow });
         signalCurtain = CreateRibbon('signalCurtain', { pathArray: [curtainTopPath, curtainBotPath], instance: signalCurtain });
 
         const y0 = wavePath[0].y;
@@ -1088,7 +1119,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
               const hy = Math.sin(u * Math.PI * 2 * harmFreqs[h] * 1.5 - phaseTime * (0.65 + h * 0.25)) * harmAmps[h];
               hPath[i].set(START_X + u * SPAN_X, hy, zOff);
             }
-            harmTubes[h] = CreateTube(`harmTube_${h}`, { path: hPath, radius: 0.028, instance: harmTubes[h] });
+            harmTubes[h] = CreateTube(`harmTube_${h}`, { path: hPath, radius: 0.04, instance: harmTubes[h] });
             harmLabelMeshes[h].position.z = zOff;
           }
         }
@@ -1106,7 +1137,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
         let norm = 0.04;
         if (useLiveSpec && specDb) {
           const srcIdx = Math.min(specDb.length - 1, Math.floor((i / (NUM_BARS - 1)) * (specDb.length - 1)));
-          norm = Math.max(0.03, Math.min(1, ((specDb[srcIdx] ?? -90) + 92) / 88));
+          norm = Math.max(0.03, Math.min(1, ((specDb[srcIdx] ?? -90) + DB_FLOOR) / DB_FLOOR));
         } else if (st.fallbackSpectrumMag && st.fallbackSpectrumMag.length > 0) {
           const m = st.fallbackSpectrumMag;
           const srcIdx = Math.min(m.length - 1, Math.floor((i / (NUM_BARS - 1)) * (m.length - 1)));
@@ -1135,7 +1166,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
           tmpMat.copyToArray(peakMatrices, i * 16);
         } else {
           tmpPos.set(barX(i), FLOOR_Y + 0.04 + h * 0.5, 0);
-          tmpScale.set(isHovered ? 0.13 : 0.105, h, isHovered ? 0.3 : 0.24);
+          tmpScale.set(isHovered ? 0.125 : 0.1, h, isHovered ? 0.3 : 0.24);
           Matrix.ComposeToRef(tmpScale, identityQ, tmpPos, tmpMat);
           tmpMat.copyToArray(barMatrices, i * 16);
           tmpPos.y = FLOOR_Y + 0.04 + nextPeak;
@@ -1144,7 +1175,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
           tmpMat.copyToArray(peakMatrices, i * 16);
         }
 
-        sampleColormap(stops, 0.12 + norm * 0.88, rgb);
+        sampleColormap(stops, 0.06 + norm * 0.9, rgb);
         const boost = isHovered ? 0.25 : 0;
         barColors[i * 4] = Math.min(1, rgb[0] + boost);
         barColors[i * 4 + 1] = Math.min(1, rgb[1] + boost);
@@ -1175,14 +1206,14 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
               const cIdx = Math.min(mCols - 1, Math.floor(xRatio * (mCols - 1)));
               const col = matrix[cIdx];
               const db = col ? sampleArr(col, rPos) : -92;
-              let norm = Math.max(0, Math.min(1, (db + 92) / 88));
+              let norm = Math.max(0, Math.min(1, (db + DB_FLOOR) / DB_FLOOR));
               if (isStaticPreview) {
                 const timeRipple = 0.84 + 0.16 * Math.sin(xRatio * Math.PI * 5 - wfTime + zRatio * 4);
                 const subRidge = 0.08 * Math.exp(-Math.pow((zRatio - 0.38) / 0.08, 2)) * (0.6 + 0.4 * Math.cos(xRatio * Math.PI * 4 - wfTime));
                 const highRidge = 0.05 * Math.exp(-Math.pow((zRatio - 0.68) / 0.09, 2)) * (0.6 + 0.4 * Math.sin(xRatio * Math.PI * 6 - wfTime * 1.2));
                 norm = Math.min(1, norm * timeRipple + subRidge + highRidge);
               }
-              const elev = Math.pow(norm, 1.08) * WF_MAX_ELEV;
+              const elev = Math.pow(norm, 0.92) * WF_MAX_ELEV;
               rowPath[ix].set((xRatio - 0.5) * WF_WIDTH, elev, zCoord);
               if (ix === SEG_X) crestPath[iz].set(rowPath[ix].x, elev + 0.025, zCoord);
             }
@@ -1207,7 +1238,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
               } else if (mags && mags.length > 0) {
                 const m = sampleArr(mags, r * (mags.length - 1)) / maxMag;
                 const n60 = Math.max(0, 1 + (20 * Math.log10(Math.max(1e-6, m))) / 60);
-                nextCol[iz] = -92 + 88 * n60;
+                nextCol[iz] = (n60 - 1) * 75 - 3;
               } else {
                 nextCol[iz] = -85;
               }
@@ -1219,7 +1250,7 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
             const zCoord = (iz / SEG_Z - 0.5) * WF_DEPTH;
             const rowPath = wfPathArray[iz];
             for (let ix = 0; ix <= SEG_X; ix++) {
-              const norm = Math.max(0, Math.min(1, (localWfHistory[ix][iz] + 92) / 88));
+              const norm = Math.max(0, Math.min(1, (localWfHistory[ix][iz] + DB_FLOOR) / DB_FLOOR));
               const elev = norm * WF_MAX_ELEV;
               rowPath[ix].set((ix / SEG_X - 0.5) * WF_WIDTH, elev, zCoord);
               if (ix === SEG_X) crestPath[iz].set(rowPath[ix].x, elev + 0.025, zCoord);
@@ -1483,6 +1514,25 @@ export const Signal3DStage: React.FC<Signal3DStageProps> = ({
           <X className="w-3 h-3" />
           {isFa ? 'پایان' : 'Done'}
         </button>
+      )}
+
+      {/* dB colour bar */}
+      {sceneMode !== 'fourier-3d' && (
+        <div
+          className={`hidden sm:flex absolute right-4 bottom-28 z-10 pointer-events-none items-stretch gap-1.5 px-2 py-1.5 rounded-lg border shadow-sm text-[10px] font-mono ${ui.panel} ${isDark ? 'text-slate-200' : 'text-slate-700'}`}
+          aria-hidden="true"
+        >
+          <div
+            className="w-2.5 h-24 rounded-sm"
+            style={{ background: `linear-gradient(to top, ${getColormapHex(isDark, finishMode).join(',')})` }}
+          />
+          <div className="flex flex-col justify-between h-24 leading-none text-right">
+            {[0, -20, -40, -60, -80].map((v) => (
+              <span key={v}>{v}</span>
+            ))}
+          </div>
+          <span className={`self-end ${ui.muted}`}>dB</span>
+        </div>
       )}
 
       {/* Axis legend */}

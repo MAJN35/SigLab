@@ -27,6 +27,7 @@ import {
 } from '../theme/palette';
 import { formatSI, logTicks, makeTickFormatter, niceTicks } from '../utils/plotTicks';
 import { useElementSize } from '../hooks/useElementSize';
+import { PLOT_THEME, withAlpha } from './plot/plotTheme';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -111,6 +112,8 @@ export interface InteractivePlotProps {
   autoDash?: boolean;
   /** Show zoom/pan toolbar buttons (default true). */
   showZoomControls?: boolean;
+  /** Gradient area fill under the primary trace (default true). */
+  areaFill?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,9 +123,9 @@ export interface InteractivePlotProps {
 const EMPTY_PEAKS: PlotPeakAnnotation[] = [];
 const EMPTY_MARKERS: PlotMarker[] = [];
 const EMPTY_REGIONS: PlotShadeRegion[] = [];
-const AXIS_FONT = '10px "IBM Plex Mono", monospace';
-const AXIS_TEXT = '#94a3b8';
-const GRID_COLOR = 'rgba(56, 189, 248, 0.13)';
+const AXIS_FONT = PLOT_THEME.tick;
+const AXIS_TEXT = PLOT_THEME.tickText;
+const GRID_COLOR = PLOT_THEME.gridMajor;
 const SKY_SWAP = new Set(['#0284c7', '#0ea5e9', '#38bdf8']);
 
 /** Renderer-resolved color: legacy sky accents are drawn as bright cyan on the scope. */
@@ -368,6 +371,7 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
   ariaLabel,
   autoDash = false,
   showZoomControls = true,
+  areaFill = true,
 }) => {
   const { darkMode, lang } = useLab();
   const t = STR[lang === 'fa' ? 'fa' : 'en'];
@@ -674,6 +678,18 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
         labels = ticks.map(f);
       }
       ctx.textBaseline = 'middle';
+      if (grid && !yLogScale && positions.length > 1) {
+        const half = (positions[1] - positions[0]) / 2;
+        ctx.strokeStyle = PLOT_THEME.gridMinor;
+        ctx.beginPath();
+        for (const pos of [positions[0] - half, ...positions.map((p) => p + half)]) {
+          const py = Math.round(yPx(pos, dom)) + 0.5;
+          if (py < padTop || py > padTop + plotH) continue;
+          ctx.moveTo(padLeft, py);
+          ctx.lineTo(padLeft + plotW, py);
+        }
+        ctx.stroke();
+      }
       positions.forEach((pos, k) => {
         const py = Math.round(yPx(pos, dom)) + 0.5;
         if (py < padTop - 0.5 || py > padTop + plotH + 0.5) return;
@@ -708,6 +724,18 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
       const f = makeTickFormatter(ticks, step);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
+      if (ticks.length > 1) {
+        const half = step / 2;
+        ctx.strokeStyle = PLOT_THEME.gridMinor;
+        ctx.beginPath();
+        for (const v of [ticks[0] - half, ...ticks.map((t) => t + half)]) {
+          if (v < lo || v > hi) continue;
+          const px = Math.round(xValPx(v)) + 0.5;
+          ctx.moveTo(px, padTop);
+          ctx.lineTo(px, padTop + plotH);
+        }
+        ctx.stroke();
+      }
       for (const v of ticks) {
         const px = Math.round(xValPx(v)) + 0.5;
         ctx.strokeStyle = GRID_COLOR;
@@ -721,7 +749,8 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
     }
 
     // Axis labels
-    ctx.fillStyle = AXIS_TEXT;
+    ctx.fillStyle = PLOT_THEME.titleText;
+    ctx.font = PLOT_THEME.title;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
     ctx.fillText(xLabel, padLeft + plotW, height - 6);
@@ -732,6 +761,7 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
     ctx.textAlign = 'center';
     ctx.fillText(yLabel, 0, 0);
     ctx.restore();
+    ctx.font = AXIS_FONT;
 
     if (right && yLabelRight) {
       ctx.save();
@@ -749,8 +779,8 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
 
     if (!yLogScale && left.min < 0 && left.max > 0) {
       const zeroY = yPx(0, left);
-      ctx.strokeStyle = 'rgba(34, 211, 238, 0.28)';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = PLOT_THEME.zeroLine;
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(padLeft, zeroY);
       ctx.lineTo(padLeft + plotW, zeroY);
@@ -759,7 +789,9 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
 
     // Series
     const dense = endIdx - startIdx > plotW * 4;
-    for (const a of activeSeries) {
+    const primaryIdx = activeSeries.findIndex((a) => a.axis === 'left' && a.dash.length === 0 && !a.s.stepped);
+    for (let ai = 0; ai < activeSeries.length; ai++) {
+      const a = activeSeries[ai];
       const s = a.s;
       const dom = a.axis === 'right' && right ? right : left;
       const isCyan = a.color === '#22d3ee';
@@ -769,7 +801,8 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
       ctx.lineJoin = 'round';
       ctx.lineCap = a.dash.length ? 'butt' : 'round';
       ctx.shadowColor = a.color;
-      ctx.shadowBlur = isCyan ? 7 : 4;
+      ctx.shadowBlur = ai === primaryIdx ? (isCyan ? 6 : 4) : 0;
+      if (a.dash.length) ctx.globalAlpha = 0.85;
       ctx.setLineDash(a.dash);
       ctx.beginPath();
 
@@ -830,6 +863,25 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
         }
       }
       ctx.stroke();
+      if (ai === primaryIdx && areaFill) {
+        // Subtle gradient area under the primary trace, anchored at zero (or the bottom).
+        const lastI = Math.min(endIdx, s.data.length - 1);
+        const lastX = padLeft + ((lastI - startIdx) / spanIdx) * plotW;
+        const zeroIn = !yLogScale && dom.min < 0 && dom.max > 0;
+        const baseY = zeroIn ? yPx(0, dom) : padTop + plotH;
+        ctx.shadowBlur = 0;
+        ctx.setLineDash([]);
+        ctx.lineTo(lastX, baseY);
+        ctx.lineTo(padLeft, baseY);
+        ctx.closePath();
+        const g = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
+        const bf = clamp((baseY - padTop) / plotH, 0, 1);
+        g.addColorStop(0, withAlpha(a.color, zeroIn ? 0.24 : 0.28));
+        g.addColorStop(bf, withAlpha(a.color, 0.0));
+        if (zeroIn) g.addColorStop(1, withAlpha(a.color, 0.24));
+        ctx.fillStyle = g;
+        ctx.fill();
+      }
       ctx.restore();
     }
     ctx.setLineDash([]);
@@ -928,6 +980,7 @@ export const InteractivePlot: React.FC<InteractivePlotProps> = ({
     yLabel,
     yLabelRight,
     hasRight,
+    areaFill,
   ]);
 
   // Overlay redraw on probe change only
@@ -1536,7 +1589,7 @@ export const InteractiveHeatmap: React.FC<InteractiveHeatmapProps> = ({
     ctx.fillRect(0, 0, width, height);
 
     const padLeft = 56;
-    const padRight = 24;
+    const padRight = 52;
     const padTop = 16;
     const padBottom = 32;
     const plotW = Math.max(40, width - padLeft - padRight);
@@ -1568,9 +1621,32 @@ export const InteractiveHeatmap: React.FC<InteractiveHeatmapProps> = ({
         }
       }
       ictx.putImageData(data, 0, 0);
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(img, padLeft, padTop, plotW, plotH);
       ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, padLeft, padTop, plotW, plotH);
+      ctx.strokeStyle = PLOT_THEME.axisLine;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padLeft - 0.5, padTop - 0.5, plotW + 1, plotH + 1);
+
+      // Vertical colorbar
+      const bx = padLeft + plotW + 12;
+      const bg = ctx.createLinearGradient(0, padTop + plotH, 0, padTop);
+      for (let k = 0; k <= 8; k++) {
+        const li = Math.round((k / 8) * 255) * 3;
+        bg.addColorStop(k / 8, `rgb(${lut[li]},${lut[li + 1]},${lut[li + 2]})`);
+      }
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, padTop, 10, plotH);
+      ctx.strokeStyle = PLOT_THEME.axisLine;
+      ctx.strokeRect(bx - 0.5, padTop - 0.5, 11, plotH + 1);
+      ctx.fillStyle = AXIS_TEXT;
+      ctx.font = PLOT_THEME.tickSmall;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const fv = (v: number) => (formatValue === defaultHeatValue ? `${Math.round(v * 100)}%` : formatValue(v));
+      ctx.fillText(fv(vMax), bx + 14, padTop + 5);
+      ctx.fillText(fv(vMin + (vMax - vMin) / 2), bx + 14, padTop + plotH / 2);
+      ctx.fillText(fv(vMin), bx + 14, padTop + plotH - 5);
     }
 
     ctx.fillStyle = AXIS_TEXT;
@@ -1601,6 +1677,8 @@ export const InteractiveHeatmap: React.FC<InteractiveHeatmapProps> = ({
       }
     }
 
+    ctx.fillStyle = PLOT_THEME.titleText;
+    ctx.font = PLOT_THEME.title;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
     ctx.fillText(xLabel, padLeft + plotW, height - 4);
@@ -1618,7 +1696,7 @@ export const InteractiveHeatmap: React.FC<InteractiveHeatmapProps> = ({
     const py = e.clientY - rect.top;
     const padLeft = 56;
     const padTop = 16;
-    const plotW = Math.max(40, rect.width - padLeft - 24);
+    const plotW = Math.max(40, rect.width - padLeft - 52);
     const plotH = Math.max(40, height - padTop - 32);
 
     const rx = clamp((px - padLeft) / plotW, 0, 0.999);
