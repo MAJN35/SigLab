@@ -237,6 +237,9 @@ const LabProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
         theme = legacy === 'true' ? 'dark' : 'light';
       }
     }
+    if (theme !== 'dark' && theme !== 'light') {
+      return !!window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+    }
     return theme === 'dark';
   });
 
@@ -360,8 +363,9 @@ const LabProviderInner: React.FC<{ children: React.ReactNode }> = ({ children })
     }
     safeSet('theme', theme);
     safeSet('signallab_theme_dark', String(darkMode));
-    document.cookie = `theme=${theme}; domain=.majn35.ir; path=/; max-age=31536000; SameSite=Lax`;
-    document.cookie = `theme=${theme}; path=/; max-age=31536000; SameSite=Lax`;
+    if (/(^|\.)majn35\.ir$/.test(window.location.hostname)) {
+      document.cookie = `theme=${theme}; domain=.majn35.ir; path=/; max-age=31536000; SameSite=Lax`;
+    }
 
     // Keep URL ?theme= parameter synced if present
     const url = new URL(window.location.href);
