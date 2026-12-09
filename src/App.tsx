@@ -14,6 +14,7 @@ import { LAZY_PAGES, prefetchPage } from './components/shell/lazyPages';
 import { TOP_NAV_ITEMS, navShortLabel } from './config/navigation';
 import { LabProvider, useLab } from './store/LabContext';
 import { PageId } from './types';
+import { pageVariants } from './lib/motionTokens';
 
 const DRAWER_ID = 'siglab-modules-drawer';
 
@@ -71,7 +72,7 @@ const LabShell: React.FC = () => {
       );
       elements.forEach((el, idx) => {
         el.classList.add('scroll-reveal');
-        el.style.setProperty('--stagger-delay', `${(idx % 4) * 70}ms`);
+        el.style.setProperty('--stagger-delay', `${Math.min(idx % 6, 5) * 60}ms`);
         io.observe(el);
       });
     };
@@ -236,10 +237,10 @@ const LabShell: React.FC = () => {
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={activePage}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              variants={pageVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
             >
               <Suspense fallback={<PageSkeleton lang={lang} />}>
                 <ActivePageComponent />

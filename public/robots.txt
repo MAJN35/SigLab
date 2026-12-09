@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://siglab.majn35.ir/sitemap.xml

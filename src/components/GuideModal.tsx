@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { BookOpen, Lightbulb, Volume2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { TRANSITION_ENTER } from '../lib/motionTokens';
 import { useLab } from '../store/LabContext';
 
 /* ------------------------------------------------------------------ */
@@ -344,7 +345,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 10 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            transition={TRANSITION_ENTER}
             className="relative z-10 w-full max-w-xl max-h-[90vh] overflow-y-auto overscroll-contain neu-card p-6 shadow-2xl flex flex-col gap-5 outline-none"
           >
             {/* Header */}

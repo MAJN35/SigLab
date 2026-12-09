@@ -2,6 +2,7 @@ import React, { useId, useMemo, useState } from 'react';
 import katex from 'katex';
 import { BookOpen, ChevronDown } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { EASE_ENTER } from '../lib/motionTokens';
 import { useLab } from '../store/LabContext';
 
 interface MathFormulaProps {
@@ -191,7 +192,7 @@ export const TheoryAccordion: React.FC<TheoryAccordionProps> = ({
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.36, ease: EASE_ENTER }}
               className="overflow-hidden"
             >
               <div className="px-5 pb-5 pt-2 border-t border-slate-200/60 dark:border-slate-800/80 grid grid-cols-1 md:grid-cols-2 gap-4">

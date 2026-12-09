@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUp } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { EASE_ENTER } from '../../lib/motionTokens';
 
 const SHOW_TOP_AFTER_PX = 300;
 
@@ -75,7 +76,7 @@ export const ScrollChrome: React.FC<{ lang: 'en' | 'fa'; resetKey?: string }> = 
               initial={{ opacity: 0, y: 12, scale: 0.9 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 12, scale: 0.9 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.3, ease: EASE_ENTER }}
               onClick={scrollToTop}
               className="fixed bottom-5 end-5 z-40 neu-btn p-2.5 rounded-full text-xs shadow-lg cursor-pointer"
               title={label}

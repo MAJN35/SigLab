@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { motion } from 'motion/react';
+import { EASE_ENTER } from '../../lib/motionTokens';
 import { getGroupedNav, navLabel } from '../../config/navigation';
 import type { PageId } from '../../types';
 import { prefetchPage } from './lazyPages';
@@ -101,7 +102,7 @@ export const ModulesDrawer: React.FC<ModulesDrawerProps> = ({
         initial={{ x: offscreen, opacity: 0.8 }}
         animate={{ x: 0, opacity: 1 }}
         exit={{ x: offscreen, opacity: 0 }}
-        transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
+        transition={{ duration: 0.38, ease: EASE_ENTER }}
         className="relative z-50 w-72 max-w-[85vw] h-full pt-20 pb-8 px-4 overflow-y-auto mobile-glass-drawer flex flex-col gap-2"
       >
         <div className="px-2 pb-2 text-xs font-mono font-semibold text-slate-500 flex items-center justify-between border-b border-slate-300/30 dark:border-slate-800/60">
